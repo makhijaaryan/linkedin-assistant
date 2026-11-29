@@ -131,7 +131,8 @@ def critic_explain_agent(state: MatchState) -> dict:
     out = []
     ensure_jobs_in_graph([r["doc_id"] for r in state["ranking"]["results"][: state.get("n_explain", 3)]])
     for r in state["ranking"]["results"][: state.get("n_explain", 3)]:
-        ex, facts = explainer.explain(state["cv_id"], r["doc_id"], get_router(), private=state.get("private", True))
+        ex, facts = explainer.explain(state["cv_id"], r["doc_id"], get_router(), private=state.get("private", True),
+                                       cv_text=state.get("cv_text"))
         tmpl = explainer.template_explanation(state["cv_id"], r["doc_id"], facts)
         out.append({"job_id": r["doc_id"], "title": r.get("title"), "llm": ex.to_dict(), "template": tmpl.to_dict(),
                     "facts": [f.__dict__ for f in facts]})

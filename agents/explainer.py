@@ -38,9 +38,75 @@ class Explanation:
         return asdict(self)
 
 
-def bundle(candidate_id: str, job_id: str, drv=None, max_facts: int = 25) -> list[Fact]:
+_CV_TEXT: dict = {}
+
+
+def cv_text_for(candidate_id: str) -> str | None:
+    """CV text for corpus CVs (uploads pass their text to bundle() directly)."""
+    if not _CV_TEXT:
+        import pandas as pd
+        _CV_TEXT.update(pd.read_parquet("data/processed/resumes.parquet", columns=["doc_id", "text"])
+                        .set_index("doc_id")["text"].to_dict())
+    return _CV_TEXT.get(candidate_id)
+
+
+def _name_variants(*names) -> set[str]:
+    out = set()
+    for n in names:
+        n = re.sub(r"\s*\([^)]*\)", "", str(n or "")).strip().lower()
+        if not n:
+            continue
+        out.add(n)
+        out.add(re.sub(r"\s+software$", "", n))
+        for v in ("microsoft ", "adobe ", "autodesk ", "oracle ", "ibm ", "intuit "):
+            if n.startswith(v):
+                out.add(n[len(v):])
+    return {v for v in out if len(v) >= 3}
+
+
+def text_mention(cv_text: str | None, sid: str, *names) -> str | None:
+    """A CV-text snippet showing the skill, or None. Graph extraction misses skills, so a missing HAS_SKILL edge
+    alone is not evidence of a gap (D46): check the vocabulary matcher and the skill's names in the CV text."""
+    if not cv_text:
+        return None
+    from graph.skill_stats import find
+    for m in find(cv_text):
+        if m.skill_id == sid:
+            return m.sentence[:200]
+    low = cv_text.lower()
+    snip = lambda a, b: cv_text[max(0, a - 60):b + 60].replace("\n", " ").strip()
+    variants = _name_variants(*names)
+    for v in sorted(variants, key=len, reverse=True):
+        hit = re.search(r"(?<![a-z0-9])" + re.escape(v) + r"(?![a-z0-9])", low)
+        if hit:
+            return snip(hit.start(), hit.end())
+    if variants & OFFICE_APPS:                       # "MS Office" on a CV covers Word / Excel / Outlook / PowerPoint
+        hit = re.search(r"\b(?:ms|microsoft) office\b|\boffice 365\b|\bmicrosoft 365\b", low)
+        if hit:
+            return snip(hit.start(), hit.end())
+    for v in variants:                               # all content-word stems within one 100-character window
+        stems = [w[:max(4, len(w) - 3)] if len(w) > 5 else w for w in re.findall(r"[a-z0-9+#&]+", v)
+                 if len(w) >= 3 and w not in STOP_WORDS]
+        if not stems or (len(stems) == 1 and len(stems[0]) < 4):
+            continue
+        for m in re.finditer(r"(?<![a-z0-9])" + re.escape(stems[0]), low):
+            win = low[max(0, m.start() - 100): m.end() + 100]
+            if all(re.search(r"(?<![a-z0-9])" + re.escape(st), win) for st in stems[1:]):
+                return snip(m.start(), m.end())
+    return None
+
+
+OFFICE_APPS = {"word", "excel", "outlook", "powerpoint", "microsoft word", "microsoft excel", "microsoft outlook",
+               "microsoft powerpoint", "ms word", "ms excel"}
+STOP_WORDS = {"skills", "skill", "ability", "knowledge", "strong", "basic", "proficiency", "proficient", "experience",
+              "work", "the", "and", "with", "for", "software", "excellent", "good", "using", "working"}
+
+
+def bundle(candidate_id: str, job_id: str, drv=None, max_facts: int = 25, cv_text: str | None = None) -> list[Fact]:
     drv = drv or driver()
     facts: list[Fact] = []
+    cv_text = cv_text if cv_text is not None else cv_text_for(candidate_id)
+    in_text: set[str] = set()
     with drv.session() as s:
         met = s.run("""
             MATCH (j:JobPosting {job_id: $j})-[hr:HAS_REQUIREMENT]->(q:Requirement)-[t:TARGETS]->(k:Skill)
@@ -61,19 +127,29 @@ def bundle(candidate_id: str, job_id: str, drv=None, max_facts: int = 25) -> lis
             MATCH (j:JobPosting {job_id: $j})-[hr:HAS_REQUIREMENT]->(q:Requirement {importance: 'Required'})
                   -[t:TARGETS]->(k:Skill)
             WHERE NOT EXISTS { MATCH (:Candidate {candidate_id: $c})-[:HAS_SKILL]->(k) }
-            RETURN q.text AS req, k.canonical_name AS skill, k.skill_id AS sid, hr.edge_id AS e1, t.edge_id AS e2
+            RETURN q.text AS req, k.canonical_name AS skill, k.skill_id AS sid, t.surface AS surface,
+                   hr.edge_id AS e1, t.edge_id AS e2
             LIMIT $n""", j=job_id, c=candidate_id, n=max_facts).data()
         gaps = list({r["sid"]: r for r in gaps}.values())
         for r in gaps:
-            facts.append(Fact("gap", f"The required \"{r['req']}\" asks for {r['skill']}, which the CV does not mention.",
-                              [r["e1"], r["e2"]]))
+            name = r["surface"] or r["skill"]          # the posting's own words, not a possibly wrong O*NET match
+            quote = text_mention(cv_text, r["sid"], r["skill"], r["surface"])
+            if quote:                                  # not extracted, but the CV text shows it: a strength, not a gap
+                in_text.add(r["sid"])
+                facts.append(Fact("met", f"The posting's required requirement \"{r['req']}\" asks for {name}; "
+                                         f"the CV states \"{quote}\".", [r["e1"], r["e2"]]))
+            else:
+                facts.append(Fact("gap", f"The required \"{r['req']}\" asks for {name}, which the CV does not mention.",
+                                  [r["e1"], r["e2"]]))
         bridges = s.run("""
             MATCH (j:JobPosting {job_id: $j})-[:HAS_REQUIREMENT]->(:Requirement {importance: 'Required'})
                   -[t:TARGETS]->(k:Skill)-[rel:RELATED_TO]-(k2:Skill)<-[hs:HAS_SKILL]-(c:Candidate {candidate_id: $c})
             WHERE NOT EXISTS { MATCH (c)-[:HAS_SKILL]->(k) }
-            RETURN k.canonical_name AS missing, k2.canonical_name AS have, t.edge_id AS e1, rel.edge_id AS e2,
-                   hs.edge_id AS e3, rel.source AS src LIMIT $n""", j=job_id, c=candidate_id, n=max_facts).data()
+            RETURN k.canonical_name AS missing, k.skill_id AS sid, k2.canonical_name AS have, t.edge_id AS e1,
+                   rel.edge_id AS e2, hs.edge_id AS e3, rel.source AS src LIMIT $n""", j=job_id, c=candidate_id, n=max_facts).data()
         for r in bridges:
+            if r["sid"] in in_text:
+                continue
             facts.append(Fact("bridge", f"{r['missing']} (required, missing) is related to {r['have']}, which the "
                                         f"candidate has ({r['src']} link).", [r["e1"], r["e2"], r["e3"]]))
         exp = s.run("""
@@ -88,7 +164,8 @@ def bundle(candidate_id: str, job_id: str, drv=None, max_facts: int = 25) -> lis
             if have:
                 verdict = "meets" if have >= exp["need"] else "falls short of"
                 facts.append(Fact("experience", f"The posting requires {exp['need']:g}+ years (\"{exp['req']}\"); the CV's "
-                                                f"listed roles add up to about {have:.1f} years, which {verdict} it.",
+                                                f"listed roles add up to about {have:.1f} years in total (across all roles, not only in "
+                                                f"this field), which {verdict} the number.",
                                   [exp["e1"], *exp["held"][:5]]))
         occ = s.run("""
             MATCH (j:JobPosting {job_id: $j})-[f:FOR_ROLE]->(o:Occupation)<-[a:AS_ROLE]-(x:Experience)
@@ -143,7 +220,8 @@ def _numbered(facts):
 
 
 def llm_explanation(router, candidate_id: str, job_id: str, facts: list[Fact], *, private: bool,
-                    provider=None, model=None, max_rounds: int = 2) -> Explanation:
+                    provider=None, model=None, max_rounds: int = 2, critic_provider=None,
+                    critic_model=None) -> Explanation:
     ex = Explanation(candidate_id, job_id, f"llm:{provider or router.route('explain')[0]}/{model or router.route('explain')[1]}")
     if not facts:
         return ex
@@ -165,7 +243,7 @@ def llm_explanation(router, candidate_id: str, job_id: str, facts: list[Fact], *
             sentences.append({"text": s["text"], "fact_idx": idx,
                               "cites": sorted({e for i in idx if 0 <= i < len(facts) for e in facts[i].edge_ids}),
                               "bad_ids": [i for i in idx if not 0 <= i < len(facts)]})
-        verdicts = critic(router, sentences, facts, private=private)
+        verdicts = critic(router, sentences, facts, private=private, provider=critic_provider, model=critic_model)
         keep = [s for s, v in zip(sentences, verdicts) if v["verdict"] == "supported"]
         bad = [dict(s, **v) for s, v in zip(sentences, verdicts) if v["verdict"] != "supported"]
         ex.rejected += bad
@@ -177,7 +255,7 @@ def llm_explanation(router, candidate_id: str, job_id: str, facts: list[Fact], *
     return ex
 
 
-def critic(router, sentences: list[dict], facts: list[Fact], *, private: bool) -> list[dict]:
+def critic(router, sentences: list[dict], facts: list[Fact], *, private: bool, provider=None, model=None) -> list[dict]:
     """Rule check (citations exist and are in the bundle), then an LLM entailment check per sentence."""
     out = []
     for s in sentences:
@@ -193,7 +271,7 @@ def critic(router, sentences: list[dict], facts: list[Fact], *, private: bool) -
         cited = "\n".join(f"[{i}] {facts[i].text}" for i in s["fact_idx"])
         try:
             v = json.loads(router.chat("critic", [{"role": "user", "content": CRITIC_PROMPT.format(
-                sentence=s["text"], facts=cited)}], private=private, max_tokens=200).text)
+                sentence=s["text"], facts=cited)}], private=private, max_tokens=200, provider=provider, model=model).text)
             ok = bool(v.get("supported"))
             out.append({"verdict": "supported" if ok else "rejected", "reason": v.get("reason", "")})
         except Exception as e:
@@ -202,8 +280,8 @@ def critic(router, sentences: list[dict], facts: list[Fact], *, private: bool) -
 
 
 def explain(candidate_id: str, job_id: str, router=None, *, private: bool = True, method: str = "llm",
-            **kw) -> tuple[Explanation, list[Fact]]:
-    facts = bundle(candidate_id, job_id)
+            cv_text: str | None = None, **kw) -> tuple[Explanation, list[Fact]]:
+    facts = bundle(candidate_id, job_id, cv_text=cv_text)
     if method == "template" or router is None:
         return template_explanation(candidate_id, job_id, facts), facts
     return llm_explanation(router, candidate_id, job_id, facts, private=private, **kw), facts

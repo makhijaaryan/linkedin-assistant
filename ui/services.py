@@ -243,7 +243,7 @@ def job_meta(job_id: str) -> dict:
 def explain(p: dict, job_id: str, use_llm: bool) -> dict:
     """Critic-verified explanation for one (CV, job) pair. The job is parsed into the graph on demand."""
     harness.ensure_jobs_in_graph([job_id])
-    facts = explainer.bundle(p["cv_id"], job_id)
+    facts = explainer.bundle(p["cv_id"], job_id, cv_text=p.get("text"))
     tmpl = explainer.template_explanation(p["cv_id"], job_id, facts)
     out = {"job_id": job_id, "facts": [f.__dict__ for f in facts], "template": tmpl.to_dict(), "llm": None}
     if use_llm and facts:
@@ -273,7 +273,7 @@ def outreach_pack(p: dict, job_id: str) -> dict:
     c = corpus_for(job_id)
     m = c.meta.iloc[c.pos[job_id]]
     brief = outreach.company_brief(get_router(), job_id, c.meta, c.text[c.pos[job_id]], public=False)
-    facts = explainer.bundle(p["cv_id"], job_id)
+    facts = explainer.bundle(p["cv_id"], job_id, cv_text=p.get("text"))
     draft = outreach.outreach_draft(get_router(), m["title"], m["company"], facts, private=True)
     return {"job_id": job_id, "brief": brief, "draft": draft}
 
@@ -419,3 +419,27 @@ def progress() -> dict:
     out["overall"] = sum(mod.WEIGHTS[k] * out[k][0] for k in mod.WEIGHTS)
     return out
 
+
+
+# ---------------------------------------------------------------------------------------------- Phase 10
+@st.cache_resource(ttl=300, show_spinner=False)
+def graph_view():
+    return GraphView()
+
+
+def coverage_report(p: dict, job_id: str) -> dict:
+    """Guide section 11 coverage report + system Easy/Medium/Hard (ranking/difficulty.py). Local computation only."""
+    from ranking.difficulty import report
+    try:
+        gv = graph_view()
+        if job_id not in gv.job_ids or p["cv_id"] not in gv.cand_ids:
+            graph_view.clear()
+            gv = graph_view()
+    except Exception:
+        gv = None
+    return report(p["text"], job_text(job_id), p["cv_id"], job_id, gv).to_dict()
+
+
+def skill_order() -> dict:
+    """Rasch tiers + CORPUS_PRECEDES order edges (eval/results/skill_tiers.json, skill_order.json)."""
+    return {"tiers": result("skill_tiers.json"), "order": result("skill_order.json")}

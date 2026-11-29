@@ -87,7 +87,3 @@ for row in (FEATURES[:3], FEATURES[3:]):
             st.markdown(f"#### :material/{icon}: {title}")
             st.markdown(text)
             st.page_link(page, label="Open", icon=":material/arrow_forward:")
-
-st.markdown("<div class='om-footer'>LinkedIn Assistant · CSE 573, Group 3, Fall 2026 · Matching runs on open models; "
-            "job postings come from the public LinkedIn dataset on Kaggle and from Adzuna.</div>",
-            unsafe_allow_html=True)

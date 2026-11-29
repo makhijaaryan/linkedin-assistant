@@ -35,7 +35,7 @@ EXTRACTIONS = Path("data/processed/extractions")
 SNAPSHOTS = Path("data/processed/graph_snapshots")
 KEYS = {"Candidate": "candidate_id", "JobPosting": "job_id", "Company": "company_id", "Occupation": "onet_soc_code",
         "Skill": "skill_id", "Requirement": "req_id", "Experience": "exp_id", "Credential": "cred_id",
-        "Project": "proj_id", "Location": "loc_id", "Evidence": "evidence_id"}
+        "Project": "proj_id", "Location": "loc_id", "Evidence": "evidence_id", "SkillStat": "skill_id"}
 EXTRACTED_NODES = ["Skill", "Requirement", "Experience", "Credential", "Project", "Location"]
 
 

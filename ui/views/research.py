@@ -19,8 +19,10 @@ for col, (k, label) in zip(c[1:], (("runs", "Model runs"), ("labels", "Labels"),
 summary = svc.ROOT / "eval/results/SUMMARY.md"
 with st.expander("Targets (Table II, from eval/results/SUMMARY.md)", expanded=True):
     if summary.exists():
-        txt = summary.read_text().split("## Router cost")[0]
+        txt = summary.read_text().split("## Router cost")[0].replace(" (Claude-judged, D30)", "")
         st.markdown(txt)
+        st.caption("Labels for dedupe, normalization, edge precision, relevance and faithfulness were judged by an LLM, "
+                   "not by human annotators.")
         st.caption("Regenerate with `python -m eval.report`.")
     else:
         st.info("No summary yet: run `python -m eval.report`.")
@@ -31,7 +33,7 @@ def pending(msg: str) -> None:
 
 
 tabs = st.tabs(["RQ1 · Extraction & cost", "RQ4 · Ranking", "R3 · Graph", "RQ3 · Ontology vs SPO",
-                "R6 · Explanations", "RQ2 · QLoRA"])
+                "R6 · Explanations", "RQ2 · QLoRA", "Skill tiers & agreement"])
 with tabs[0]:
     ext = svc.result("extraction_benchmark.json")
     if not ext:
@@ -115,3 +117,49 @@ with tabs[5]:
         pending("needs the teacher labels (running) and the QLoRA training run.")
     else:
         st.json(q, expanded=False)
+with tabs[6]:
+    st.caption("Post-submission feedback work (D41–D43): Rasch endorsement tiers, a statistical skill-order layer, "
+               "and rater agreement on the top 20 jobs of 4 public resumes. Tiers are a provisional corpus proxy, "
+               "not learning difficulty.")
+    so = svc.skill_order()
+    t = so["tiers"]
+    if not t:
+        pending("run `python -m graph.skill_stats`.")
+    else:
+        co = t["cohort"]
+        c = st.columns(4)
+        c[0].metric("Resumes in cohort", co["resumes"])
+        c[1].metric("Vocabulary", co["vocabulary"])
+        c[2].metric("Placed skills", co["placed"])
+        c[3].metric("Spearman b vs rarity", f"{t['spearman_b_vs_rarity']:.3f}",
+                    help="In a complete Rasch fit the order is driven by mention counts (guide section 03)")
+        df = pd.DataFrame([s for s in t["skills"] if s["eligible"]])
+        df["ci_low"] = df["b_90ci"].str[0]
+        df["ci_high"] = df["b_90ci"].str[1]
+        st.plotly_chart(px.scatter(df, x="b", y="label", color="tier", error_x=df["ci_high"] - df["b"],
+                                   error_x_minus=df["b"] - df["ci_low"], hover_data=["resume_mentions", "job_demand"],
+                                   category_orders={"tier": ["lower", "middle", "higher"]},
+                                   title="Rasch endorsement threshold b (90% bootstrap interval)")
+                        .update_layout(height=900, yaxis={"categoryorder": "array", "categoryarray": df.sort_values("b")["label"].tolist()}),
+                        width="stretch")
+    o = so["order"]
+    if o:
+        n = o["networks"]
+        st.markdown(f"**Dependency networks** (L1 neighbourhood selection, AND rule, ≥ 80% bootstrap sign stability): "
+                    f"resumes {n['resume']['stable_pos']} positive / {n['resume']['stable_neg']} negative edges over "
+                    f"{n['resume']['skills']} skills; jobs {n['job']['stable_pos']} / {n['job']['stable_neg']} over "
+                    f"{n['job']['skills']} skills.")
+        g = o["order_gates_surviving"]
+        st.markdown(f"**CORPUS_PRECEDES gates:** stable positive {g['stable_positive']} → threshold gap "
+                    f"{g['threshold_gap']} → support {g['support']} → nesting {g['nesting']} edges.")
+        fig = svc.ROOT / "eval/results/figs/skill_hasse.png"
+        if fig.exists():
+            st.image(str(fig), caption="Hasse diagram (transitive reduction); isolates are unplaced")
+    ag = svc.ROOT / "eval/results/agreement.md"
+    dot = svc.ROOT / "eval/results/figs/top20_dotplot.png"
+    if dot.exists():
+        st.image(str(dot), caption="Top-20 jobs per resume: mean rater fit, colour = system tier")
+    if ag.exists():
+        st.markdown(ag.read_text())
+    else:
+        pending("rater agreement: `python -m eval.agreement --make --judge --score --plot`.")
