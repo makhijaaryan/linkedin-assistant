@@ -197,7 +197,7 @@ def write_packets(sheet: pd.DataFrame):
 
 def remake(workers: int = 4):
     """After the D46 explainer fix: new explanations for the same 80 items (same ids, jobs, system tiers)."""
-    from agents.explainer import bundle, cv_text_for, llm_explanation, verify_gaps
+    from agents.explainer import bundle, cv_text_for, enrich, llm_explanation
     from router.router import get_router
     router = get_router()
     df = pd.read_csv(ITEMS)
@@ -205,7 +205,7 @@ def remake(workers: int = 4):
     def one(r):
         cv = cv_text_for(r["cv_id"])
         facts = bundle(r["cv_id"], r["job_id"], cv_text=cv)
-        facts = verify_gaps(router, facts, cv, private=False, provider=EXPLAINER[0], model=EXPLAINER[1])   # D47
+        facts = enrich(router, facts, r["job_id"], cv, private=False, provider=EXPLAINER[0], model=EXPLAINER[1])  # D47-D48
         ex = llm_explanation(router, r["cv_id"], r["job_id"], facts, private=False, provider=EXPLAINER[0],
                              model=EXPLAINER[1], critic_provider=EXPLAINER[0], critic_model=EXPLAINER[1], cv_text=cv)
         return " ".join(s["text"] for s in ex.sentences), json.dumps(ex.to_dict()), len(facts)
@@ -377,7 +377,8 @@ def reasons() -> dict:
 
 
 STAGES = [("before fixes", Path("data/processed/annotation/agreement_ratings_prefix.csv")),
-          ("after fix 1 (D46)", Path("data/processed/annotation/agreement_ratings_fix1.csv"))]
+          ("after fix 1 (D46)", Path("data/processed/annotation/agreement_ratings_fix1.csv")),
+          ("after fix 2 (D47)", Path("data/processed/annotation/agreement_ratings_fix2.csv"))]
 PREFIX_RATINGS = STAGES[0][1]
 
 
@@ -494,7 +495,7 @@ def markdown(o: dict) -> str:
         L.append("")
     ba = o.get("before_after_fix")
     if ba:
-        L += ["## Explanation quality: current explainer vs. earlier versions (D46-D47, post-hoc)", "",
+        L += ["## Explanation quality: current explainer vs. earlier versions (D46-D48, post-hoc)", "",
               "| Rated by, compared with | n | earlier | current | items better / worse | Wilcoxon p |", "|---|---|---|---|---|---|"]
         L += [f"| {k} | {v['n']} | {v['before']} | {v['after']} | {v['improved_items']} / {v['worse_items']} | {v['wilcoxon_p']} |"
               for k, v in ba.items()]

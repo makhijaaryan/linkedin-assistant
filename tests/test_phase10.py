@@ -103,3 +103,22 @@ def test_gap_check_reads_cv_text():
     assert text_mention(cv, "free:meeting-deadlines", "meeting deadlines")           # stem match
     assert text_mention(cv, "onet:tool:autodesk-revit", "Autodesk Revit") is None    # a real gap stays a gap
     assert text_mention(None, "x", "Photoshop") is None
+
+
+def test_explanation_never_empty_and_prose_has_no_ids():
+    from agents.explainer import Fact, llm_explanation
+
+    class Stub:                       # writes one sentence with inline ids, critic rejects everything
+        def route(self, task):
+            return ("stub", "stub")
+
+        def chat(self, task, messages, **kw):
+            import json as _j
+            text = '{"sentences": [{"text": "You meet the Excel need [0].", "cites": []}]}' if task == "explain" \
+                else '{"supported": false, "reason": "no"}'
+            return type("R", (), {"text": text})()
+
+    facts = [Fact("met", 'The posting\'s required requirement "Excel" asks for Excel; the CV states "Excel".', ["e1"])]
+    ex = llm_explanation(Stub(), "c", "j", facts, private=False)
+    assert ex.sentences and ex.method.endswith("template_fallback")
+    assert all("[" not in s["text"] for s in ex.rejected)

@@ -191,7 +191,7 @@ def template_explanation(candidate_id: str, job_id: str, facts: list[Fact]) -> E
         ex.sentences.append({"text": "Missing required skills: " + ", ".join(sorted({skill(f) for f in gaps})) + ".",
                              "cites": sorted({e for f in gaps for e in f.edge_ids})})
     for f in facts:
-        if f.kind in ("experience", "occupation", "bridge"):
+        if f.kind in ("req_met", "req_gap", "experience", "occupation", "bridge"):
             ex.sentences.append({"text": f.text, "cites": f.edge_ids})
     for s in ex.sentences:
         s["verdict"] = "supported"
@@ -202,7 +202,10 @@ EXPLAIN_PROMPT = """Explain to a job seeker how well their CV matches this job. 
 fact has an id in brackets. Write 3-6 short sentences: strengths first, then gaps, then one concrete next step
 that follows from a gap or bridge. Every sentence must cite the ids of the facts it uses, e.g. [3] or [1][4].
 Do not mention anything that is not in the facts. If no fact is a gap, do not claim any gap.
-Name the most important strengths and the most important gaps; do not pad with minor ones.
+Name the most important strengths and the most important gaps; do not pad with minor ones. Requirement facts
+(req_met / req_gap) describe whole requirements such as field experience, degrees and licences: use them first.
+Every sentence must stand on its own: do not start with "It also", "Also", "However" or a pronoun that refers to an
+earlier sentence.
 The experience fact gives TOTAL years across all roles: never describe them as years in a specific field, role or
 industry, and do not say they satisfy a field-specific years requirement.
 Facts:
@@ -229,6 +232,70 @@ Requirements:
 CV text:
 {cv}
 Reply JSON {{"shown": [{{"id": <number>, "quote": "<exact CV words>"}}]}} listing only the ones the CV shows."""
+
+
+REQUIREMENT_PROMPT = """Below are requirements from a job posting and a CV. For each requirement decide whether the CV
+shows it is met. Be strict and literal:
+- experience requirements: the years must be in the stated field, role or industry (do not count unrelated years),
+  and "recent" requirements need recent experience;
+- education and credential requirements: the CV must state the degree, licence or certificate (or an equivalent the
+  posting accepts);
+- if the CV says something is in progress or planned, it is not met;
+- conditions of employment a CV cannot show (background or credit checks, drug screens, physical ability, work
+  authorization, willingness to travel or work shifts) get status "n/a".
+For "met" and "partly", copy a short exact quote (3-20 words) from the CV as evidence.
+Requirements:
+{reqs}
+CV text:
+{cv}
+Reply JSON {{"results": [{{"id": <number>, "status": "met"|"partly"|"not_met"|"n/a", "quote": "<exact CV words or empty>",
+"why": "<max 15 words>"}}]}} with one entry per requirement."""
+
+
+def requirement_facts(router, job_id: str, cv_text: str | None, *, private: bool, provider=None, model=None,
+                      drv=None, max_reqs: int = 12) -> list[Fact]:
+    """Requirement-level facts (D48): the posting's Experience / Education / Credential requirements checked against
+    the CV, so gaps such as a different industry, a missing licence or non-recent experience reach the explainer.
+    A met/partly verdict counts only with a quote that really occurs in the CV; each fact cites the HAS_REQUIREMENT
+    edge."""
+    if not cv_text or router is None:
+        return []
+    drv = drv or driver()
+    with drv.session() as s:
+        reqs = s.run("""
+            MATCH (j:JobPosting {job_id: $j})-[hr:HAS_REQUIREMENT]->(q:Requirement)
+            WHERE q.requirement_type IN ['Experience', 'Education', 'Credential']
+            RETURN q.text AS text, q.importance AS imp, q.requirement_type AS type, hr.edge_id AS e
+            ORDER BY q.importance DESC, q.requirement_type LIMIT $n""", j=job_id, n=max_reqs).data()
+    if not reqs:
+        return []
+    listing = "\n".join(f"{n}. [{r['imp']} {r['type'].lower()}] {r['text']}" for n, r in enumerate(reqs))
+    try:
+        reply = router.chat("verify_gaps", [{"role": "user", "content": REQUIREMENT_PROMPT.format(
+            reqs=listing, cv=cv_text[:6000])}], private=private, provider=provider, model=model, max_tokens=1500)
+        results = json.loads(reply.text).get("results", [])
+    except Exception:
+        return []
+    cv_norm = _norm_ws(cv_text)
+    out = []
+    for x in results if isinstance(results, list) else []:
+        try:
+            n = int(x.get("id"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if not 0 <= n < len(reqs):
+            continue
+        r, status = reqs[n], str(x.get("status", "")).lower()
+        quote, why = str(x.get("quote") or ""), str(x.get("why") or "").strip().rstrip(".")
+        imp = r["imp"].lower()
+        if status in ("met", "partly") and len(quote) >= 3 and _norm_ws(quote) in cv_norm:
+            verb = "meets" if status == "met" else "partly meets"
+            out.append(Fact("req_met", f'The posting\'s {imp} {r["type"].lower()} requirement "{r["text"]}": the CV '
+                                       f'{verb} it ("{quote}"){"; " + why if why and status == "partly" else ""}.', [r["e"]]))
+        elif status == "not_met":
+            out.append(Fact("req_gap", f'The posting\'s {imp} {r["type"].lower()} requirement "{r["text"]}" is not '
+                                       f'shown in the CV{"; " + why if why else ""}.', [r["e"]]))
+    return out
 
 
 def _norm_ws(x: str) -> str:
@@ -268,12 +335,12 @@ def verify_gaps(router, facts: list[Fact], cv_text: str | None, *, private: bool
 
 
 def _numbered(facts):
-    return "\n".join(f"[{i}] {f.text}" for i, f in enumerate(facts))
+    return "\n".join(f"[{i}] ({f.kind}) {f.text}" for i, f in enumerate(facts))
 
 
 def llm_explanation(router, candidate_id: str, job_id: str, facts: list[Fact], *, private: bool,
-                    provider=None, model=None, max_rounds: int = 2, critic_provider=None,
-                    critic_model=None, cv_text: str | None = None) -> Explanation:
+                    provider=None, model=None, max_rounds: int = 3, critic_provider=None,
+                    critic_model=None, cv_text: str | None = None, fallback: bool = True) -> Explanation:
     ex = Explanation(candidate_id, job_id, f"llm:{provider or router.route('explain')[0]}/{model or router.route('explain')[1]}")
     if not facts:
         return ex
@@ -291,8 +358,10 @@ def llm_explanation(router, candidate_id: str, job_id: str, facts: list[Fact], *
         for s in draft:
             if not isinstance(s, dict) or not s.get("text"):
                 continue
-            idx = [int(c) for c in s.get("cites", []) if str(c).isdigit()]
-            sentences.append({"text": s["text"], "fact_idx": idx,
+            idx = [int(c) for c in s.get("cites", []) if str(c).isdigit()] or \
+                  [int(c) for c in re.findall(r"\[(\d+)\]", str(s["text"]))]       # inline-only citations
+            text = re.sub(r"\s*(\[\d+\])+", "", str(s["text"])).strip()   # citations live in "cites", not the prose
+            sentences.append({"text": text, "fact_idx": idx,
                               "cites": sorted({e for i in idx if 0 <= i < len(facts) for e in facts[i].edge_ids}),
                               "bad_ids": [i for i in idx if not 0 <= i < len(facts)]})
         verdicts = critic(router, sentences, facts, private=private, provider=critic_provider, model=critic_model,
@@ -305,6 +374,9 @@ def llm_explanation(router, candidate_id: str, job_id: str, facts: list[Fact], *
         feedback = "\nYour previous draft had unsupported sentences; rewrite without them:\n" + \
                    "\n".join(f"- \"{b['text']}\" ({b['reason']})" for b in bad)
     ex.sentences = [{"text": s["text"], "cites": s["cites"], "verdict": "supported"} for s in keep]
+    if not ex.sentences and fallback:          # never show an empty explanation: the cited template instead (D48)
+        ex.sentences = template_explanation(candidate_id, job_id, facts).sentences
+        ex.method += "+template_fallback"
     return ex
 
 
@@ -340,5 +412,16 @@ def explain(candidate_id: str, job_id: str, router=None, *, private: bool = True
     facts = bundle(candidate_id, job_id, cv_text=cv_text)
     if method == "template" or router is None:
         return template_explanation(candidate_id, job_id, facts), facts
-    facts = verify_gaps(router, facts, cv_text, private=private)
+    facts = enrich(router, facts, job_id, cv_text, private=private)
     return llm_explanation(router, candidate_id, job_id, facts, private=private, cv_text=cv_text, **kw), facts
+
+
+def enrich(router, facts: list[Fact], job_id: str, cv_text: str | None, *, private: bool, provider=None,
+           model=None) -> list[Fact]:
+    """D47 semantic gap check + D48 requirement-level facts. The total-years fact is dropped when an experience
+    requirement got its own field-specific verdict (it invited "17 years in the field" claims)."""
+    facts = verify_gaps(router, facts, cv_text, private=private, provider=provider, model=model)
+    req = requirement_facts(router, job_id, cv_text, private=private, provider=provider, model=model)
+    if any("experience requirement" in f.text for f in req):
+        facts = [f for f in facts if f.kind != "experience"]
+    return req + facts
