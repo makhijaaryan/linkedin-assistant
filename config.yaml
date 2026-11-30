@@ -30,6 +30,7 @@ routes:
   infer_edges:      {provider: ollama,     model: qwen2.5:7b}
   explain:          {provider: ollama,     model: llama3.1:8b}
   critic:           {provider: ollama,     model: qwen2.5:7b}
+  verify_gaps:      {provider: ollama,     model: qwen2.5:7b}   # semantic gap check against the CV (D47); local, CV text
   optimize_profile: {provider: ollama,     model: llama3.1:8b}
   research:         {provider: ollama,     model: llama3.1:8b}
   judge_relevance:  {provider: asu,        model: gpt-oss-120b}  # secondary judge only (D28); public text only

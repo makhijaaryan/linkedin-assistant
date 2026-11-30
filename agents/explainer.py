@@ -202,17 +202,69 @@ EXPLAIN_PROMPT = """Explain to a job seeker how well their CV matches this job. 
 fact has an id in brackets. Write 3-6 short sentences: strengths first, then gaps, then one concrete next step
 that follows from a gap or bridge. Every sentence must cite the ids of the facts it uses, e.g. [3] or [1][4].
 Do not mention anything that is not in the facts. If no fact is a gap, do not claim any gap.
+Name the most important strengths and the most important gaps; do not pad with minor ones.
+The experience fact gives TOTAL years across all roles: never describe them as years in a specific field, role or
+industry, and do not say they satisfy a field-specific years requirement.
 Facts:
 {facts}
 Reply JSON {{"sentences": [{{"text": "...", "cites": [fact ids]}}]}}."""
 
-CRITIC_PROMPT = """You check an explanation sentence against the facts it cites. Answer whether every claim in
-the sentence is stated or directly implied by the cited facts (a suggested next step is fine if it follows
-from a cited gap).
+CRITIC_PROMPT = """You check an explanation sentence against the facts it cites and against the CV. Answer whether
+every claim in the sentence is stated or directly implied by the cited facts (a suggested next step is fine if it
+follows from a cited gap) AND is not contradicted by the CV text. Reject a sentence that says the CV lacks
+something the CV shows (even in other words), or that presents total years as years in a specific field.
 Sentence: "{sentence}"
 Cited facts:
 {facts}
+CV text:
+{cv}
 Reply JSON {{"supported": true|false, "reason": "<short>"}}."""
+
+VERIFY_GAPS_PROMPT = """Each line below is a skill or qualification a job posting requires. For each one, decide whether
+the CV text shows it, in any wording (synonyms, abbreviations, a described activity that clearly involves it, or a
+broader item that covers it, e.g. "MS Office" covers Excel). Be strict: a related but different skill does not
+count. When it is shown, copy a short exact quote (3-15 words) from the CV that shows it.
+Requirements:
+{gaps}
+CV text:
+{cv}
+Reply JSON {{"shown": [{{"id": <number>, "quote": "<exact CV words>"}}]}} listing only the ones the CV shows."""
+
+
+def _norm_ws(x: str) -> str:
+    return re.sub(r"\s+", " ", str(x)).strip().lower()
+
+
+def verify_gaps(router, facts: list[Fact], cv_text: str | None, *, private: bool, provider=None, model=None) -> list[Fact]:
+    """Semantic gap check (D47): an LLM marks gap facts the CV shows in other words. A gap becomes a "met" fact only
+    if the quote it gives really occurs in the CV text, so a hallucinated quote changes nothing. Private CVs use the
+    route's local model (verify_gaps -> Ollama)."""
+    gaps = [i for i, f in enumerate(facts) if f.kind == "gap"]
+    if not gaps or not cv_text or router is None:
+        return facts
+    listing = "\n".join(f"{n}. " + re.sub(r", which the CV does not mention\.$", "", facts[i].text)
+                         .replace("The required ", "") for n, i in enumerate(gaps))
+    try:
+        reply = router.chat("verify_gaps", [{"role": "user", "content": VERIFY_GAPS_PROMPT.format(
+            gaps=listing, cv=cv_text[:6000])}], private=private, provider=provider, model=model, max_tokens=900)
+        shown = json.loads(reply.text).get("shown", [])
+    except Exception:
+        return facts
+    cv_norm = _norm_ws(cv_text)
+    out = list(facts)
+    for x in shown if isinstance(shown, list) else []:
+        try:
+            n, quote = int(x.get("id")), str(x.get("quote", ""))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if not 0 <= n < len(gaps) or len(quote) < 3 or _norm_ws(quote) not in cv_norm:
+            continue
+        f = facts[gaps[n]]
+        m = re.match(r'The required "(.*)" asks for (.*), which the CV does not mention\.$', f.text)
+        if m:
+            out[gaps[n]] = Fact("met", f'The posting\'s required requirement "{m.group(1)}" asks for {m.group(2)}; '
+                                       f'the CV states "{quote}".', f.edge_ids)
+    return out
 
 
 def _numbered(facts):
@@ -221,7 +273,7 @@ def _numbered(facts):
 
 def llm_explanation(router, candidate_id: str, job_id: str, facts: list[Fact], *, private: bool,
                     provider=None, model=None, max_rounds: int = 2, critic_provider=None,
-                    critic_model=None) -> Explanation:
+                    critic_model=None, cv_text: str | None = None) -> Explanation:
     ex = Explanation(candidate_id, job_id, f"llm:{provider or router.route('explain')[0]}/{model or router.route('explain')[1]}")
     if not facts:
         return ex
@@ -243,7 +295,8 @@ def llm_explanation(router, candidate_id: str, job_id: str, facts: list[Fact], *
             sentences.append({"text": s["text"], "fact_idx": idx,
                               "cites": sorted({e for i in idx if 0 <= i < len(facts) for e in facts[i].edge_ids}),
                               "bad_ids": [i for i in idx if not 0 <= i < len(facts)]})
-        verdicts = critic(router, sentences, facts, private=private, provider=critic_provider, model=critic_model)
+        verdicts = critic(router, sentences, facts, private=private, provider=critic_provider, model=critic_model,
+                          cv_text=cv_text)
         keep = [s for s, v in zip(sentences, verdicts) if v["verdict"] == "supported"]
         bad = [dict(s, **v) for s, v in zip(sentences, verdicts) if v["verdict"] != "supported"]
         ex.rejected += bad
@@ -255,7 +308,8 @@ def llm_explanation(router, candidate_id: str, job_id: str, facts: list[Fact], *
     return ex
 
 
-def critic(router, sentences: list[dict], facts: list[Fact], *, private: bool, provider=None, model=None) -> list[dict]:
+def critic(router, sentences: list[dict], facts: list[Fact], *, private: bool, provider=None, model=None,
+           cv_text: str | None = None) -> list[dict]:
     """Rule check (citations exist and are in the bundle), then an LLM entailment check per sentence."""
     out = []
     for s in sentences:
@@ -271,7 +325,8 @@ def critic(router, sentences: list[dict], facts: list[Fact], *, private: bool, p
         cited = "\n".join(f"[{i}] {facts[i].text}" for i in s["fact_idx"])
         try:
             v = json.loads(router.chat("critic", [{"role": "user", "content": CRITIC_PROMPT.format(
-                sentence=s["text"], facts=cited)}], private=private, max_tokens=200, provider=provider, model=model).text)
+                sentence=s["text"], facts=cited, cv=(cv_text or "(not available)")[:6000])}], private=private,
+                max_tokens=200, provider=provider, model=model).text)
             ok = bool(v.get("supported"))
             out.append({"verdict": "supported" if ok else "rejected", "reason": v.get("reason", "")})
         except Exception as e:
@@ -281,7 +336,9 @@ def critic(router, sentences: list[dict], facts: list[Fact], *, private: bool, p
 
 def explain(candidate_id: str, job_id: str, router=None, *, private: bool = True, method: str = "llm",
             cv_text: str | None = None, **kw) -> tuple[Explanation, list[Fact]]:
+    cv_text = cv_text if cv_text is not None else cv_text_for(candidate_id)
     facts = bundle(candidate_id, job_id, cv_text=cv_text)
     if method == "template" or router is None:
         return template_explanation(candidate_id, job_id, facts), facts
-    return llm_explanation(router, candidate_id, job_id, facts, private=private, **kw), facts
+    facts = verify_gaps(router, facts, cv_text, private=private)
+    return llm_explanation(router, candidate_id, job_id, facts, private=private, cv_text=cv_text, **kw), facts

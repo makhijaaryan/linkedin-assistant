@@ -197,15 +197,17 @@ def write_packets(sheet: pd.DataFrame):
 
 def remake(workers: int = 4):
     """After the D46 explainer fix: new explanations for the same 80 items (same ids, jobs, system tiers)."""
-    from agents.explainer import bundle, llm_explanation
+    from agents.explainer import bundle, cv_text_for, llm_explanation, verify_gaps
     from router.router import get_router
     router = get_router()
     df = pd.read_csv(ITEMS)
 
     def one(r):
-        facts = bundle(r["cv_id"], r["job_id"])
+        cv = cv_text_for(r["cv_id"])
+        facts = bundle(r["cv_id"], r["job_id"], cv_text=cv)
+        facts = verify_gaps(router, facts, cv, private=False, provider=EXPLAINER[0], model=EXPLAINER[1])   # D47
         ex = llm_explanation(router, r["cv_id"], r["job_id"], facts, private=False, provider=EXPLAINER[0],
-                             model=EXPLAINER[1], critic_provider=EXPLAINER[0], critic_model=EXPLAINER[1])
+                             model=EXPLAINER[1], critic_provider=EXPLAINER[0], critic_model=EXPLAINER[1], cv_text=cv)
         return " ".join(s["text"] for s in ex.sentences), json.dumps(ex.to_dict()), len(facts)
 
     with ThreadPoolExecutor(workers) as exe:
@@ -374,7 +376,9 @@ def reasons() -> dict:
             "share": {k: round(float(t.map(lambda x: bool(_re.search(p, x))).mean()), 3) for k, p in REASONS.items()}}
 
 
-PREFIX_RATINGS = Path("data/processed/annotation/agreement_ratings_prefix.csv")
+STAGES = [("before fixes", Path("data/processed/annotation/agreement_ratings_prefix.csv")),
+          ("after fix 1 (D46)", Path("data/processed/annotation/agreement_ratings_fix1.csv"))]
+PREFIX_RATINGS = STAGES[0][1]
 
 
 def before_after() -> dict | None:
@@ -389,15 +393,20 @@ def before_after() -> dict | None:
         return r.assign(q=r["quality"].astype(float)).groupby("item_id")["q"].mean()
 
     out = {}
-    for name, who in (("raters", RATERS), *((j, [j]) for j in JUDGES)):
-        a, b = per_item(PREFIX_RATINGS, who), per_item(RATINGS, who)
-        both = pd.concat([a.rename("before"), b.rename("after")], axis=1).dropna()
-        if len(both) < 5 or (both["after"] == both["before"]).all():
+    for stage, path in STAGES:
+        if not path.exists():
             continue
-        w = wilcoxon(both["after"], both["before"])
-        out[name] = {"n": int(len(both)), "before": _r(both["before"].mean()), "after": _r(both["after"].mean()),
-                     "improved_items": int((both["after"] > both["before"]).sum()),
-                     "worse_items": int((both["after"] < both["before"]).sum()), "wilcoxon_p": _r(w.pvalue)}
+        for name, who in (("raters", RATERS), *((j, [j]) for j in JUDGES)):
+            a, b = per_item(path, who), per_item(RATINGS, who)
+            both = pd.concat([a.rename("before"), b.rename("after")], axis=1).dropna()
+            if len(both) < 5 or (both["after"] == both["before"]).all():
+                continue
+            w = wilcoxon(both["after"], both["before"])
+            out[f"{name} vs {stage}"] = {"n": int(len(both)), "before": _r(both["before"].mean()),
+                                          "after": _r(both["after"].mean()),
+                                          "improved_items": int((both["after"] > both["before"]).sum()),
+                                          "worse_items": int((both["after"] < both["before"]).sum()),
+                                          "wilcoxon_p": _r(w.pvalue)}
     return out or None
 
 
@@ -485,8 +494,8 @@ def markdown(o: dict) -> str:
         L.append("")
     ba = o.get("before_after_fix")
     if ba:
-        L += ["## Explanation quality before vs. after the explainer fix (D46, post-hoc)", "",
-              "| Rated by | n | before | after | items better / worse | Wilcoxon p |", "|---|---|---|---|---|---|"]
+        L += ["## Explanation quality: current explainer vs. earlier versions (D46-D47, post-hoc)", "",
+              "| Rated by, compared with | n | earlier | current | items better / worse | Wilcoxon p |", "|---|---|---|---|---|---|"]
         L += [f"| {k} | {v['n']} | {v['before']} | {v['after']} | {v['improved_items']} / {v['worse_items']} | {v['wilcoxon_p']} |"
               for k, v in ba.items()]
         L.append("")

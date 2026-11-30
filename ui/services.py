@@ -247,7 +247,8 @@ def explain(p: dict, job_id: str, use_llm: bool) -> dict:
     tmpl = explainer.template_explanation(p["cv_id"], job_id, facts)
     out = {"job_id": job_id, "facts": [f.__dict__ for f in facts], "template": tmpl.to_dict(), "llm": None}
     if use_llm and facts:
-        ex = explainer.llm_explanation(get_router(), p["cv_id"], job_id, facts, private=True)
+        facts_llm = explainer.verify_gaps(get_router(), facts, p.get("text"), private=True)
+        ex = explainer.llm_explanation(get_router(), p["cv_id"], job_id, facts_llm, private=True, cv_text=p.get("text"))
         out["llm"] = ex.to_dict()
     return out
 
