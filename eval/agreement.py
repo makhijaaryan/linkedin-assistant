@@ -32,7 +32,7 @@ REPORT = Path("eval/results/agreement.md")
 FIG = Path("eval/results/figs/top20_dotplot.png")
 SEED = 573
 N_RESUMES, TOP = 4, 20
-JOB_CHARS, CV_CHARS = 5000, 6000
+JOB_CHARS, CV_CHARS = 16000, 8000      # full texts (D49; was 5000/6000)
 EXPLAINER = ("asu", "gpt-oss-120b")
 JUDGES = {"gpt-5-mini": ("azure", "gpt-5-mini"), "gpt-oss-120b": ("asu", "gpt-oss-120b")}
 RATERS = ["rater_A", "rater_B"]
@@ -205,7 +205,8 @@ def remake(workers: int = 4):
     def one(r):
         cv = cv_text_for(r["cv_id"])
         facts = bundle(r["cv_id"], r["job_id"], cv_text=cv)
-        facts = enrich(router, facts, r["job_id"], cv, private=False, provider=EXPLAINER[0], model=EXPLAINER[1])  # D47-D48
+        facts = enrich(router, facts, r["job_id"], cv, private=False, provider=EXPLAINER[0], model=EXPLAINER[1],
+                       candidate_id=r["cv_id"])  # D47-D49
         ex = llm_explanation(router, r["cv_id"], r["job_id"], facts, private=False, provider=EXPLAINER[0],
                              model=EXPLAINER[1], critic_provider=EXPLAINER[0], critic_model=EXPLAINER[1], cv_text=cv)
         return " ".join(s["text"] for s in ex.sentences), json.dumps(ex.to_dict()), len(facts)
@@ -378,7 +379,8 @@ def reasons() -> dict:
 
 STAGES = [("before fixes", Path("data/processed/annotation/agreement_ratings_prefix.csv")),
           ("after fix 1 (D46)", Path("data/processed/annotation/agreement_ratings_fix1.csv")),
-          ("after fix 2 (D47)", Path("data/processed/annotation/agreement_ratings_fix2.csv"))]
+          ("after fix 2 (D47)", Path("data/processed/annotation/agreement_ratings_fix2.csv")),
+          ("after fix 3 (D48)", Path("data/processed/annotation/agreement_ratings_fix3.csv"))]
 PREFIX_RATINGS = STAGES[0][1]
 
 
@@ -495,7 +497,7 @@ def markdown(o: dict) -> str:
         L.append("")
     ba = o.get("before_after_fix")
     if ba:
-        L += ["## Explanation quality: current explainer vs. earlier versions (D46-D48, post-hoc)", "",
+        L += ["## Explanation quality: current explainer vs. earlier versions (D46-D49, post-hoc)", "",
               "| Rated by, compared with | n | earlier | current | items better / worse | Wilcoxon p |", "|---|---|---|---|---|---|"]
         L += [f"| {k} | {v['n']} | {v['before']} | {v['after']} | {v['improved_items']} / {v['worse_items']} | {v['wilcoxon_p']} |"
               for k, v in ba.items()]

@@ -38,6 +38,9 @@ class Explanation:
         return asdict(self)
 
 
+POST_HIRE = re.compile(r"within \d+[- ]?(month|year|day)|of hire|upon (entry|hire)|after hire|annually thereafter|"
+                       r"must (obtain|complete|submit)|\bonly\)|\bif (a|an|you|applicable)\b|for [a-z ]+ unit only",
+                       re.IGNORECASE)              # post-hire or conditional requirements: a CV cannot show them (D49)
 _CV_TEXT: dict = {}
 
 
@@ -48,6 +51,26 @@ def cv_text_for(candidate_id: str) -> str | None:
         _CV_TEXT.update(pd.read_parquet("data/processed/resumes.parquet", columns=["doc_id", "text"])
                         .set_index("doc_id")["text"].to_dict())
     return _CV_TEXT.get(candidate_id)
+
+
+_JOB_TEXT: dict = {}
+
+
+def job_text_for(job_id: str) -> str | None:
+    """Posting text: Kaggle postings from jobs.parquet; live Adzuna postings from their (already loaded) corpus.
+    Avoids importing the harness, which loads LightGBM and can crash a fresh process on macOS (OpenMP)."""
+    if job_id.startswith("adz_"):
+        try:
+            from ranking import live_jobs
+            c = live_jobs.corpus()
+            return c.text[c.pos[job_id]]
+        except Exception:
+            return None
+    if not _JOB_TEXT:
+        import pandas as pd
+        _JOB_TEXT.update(pd.read_parquet("data/processed/jobs.parquet", columns=["doc_id", "text"])
+                         .set_index("doc_id")["text"].to_dict())
+    return _JOB_TEXT.get(job_id)
 
 
 def _name_variants(*names) -> set[str]:
@@ -102,6 +125,22 @@ STOP_WORDS = {"skills", "skill", "ability", "knowledge", "strong", "basic", "pro
               "work", "the", "and", "with", "for", "software", "excellent", "good", "using", "working"}
 
 
+def field_years(session, candidate_id: str, job_id: str):
+    """Years in CV roles whose O*NET occupation equals the job's, or shares its broad group (first 6 characters,
+    e.g. 13-102x). Returns (years, role titles, occupation title, edge ids) or None if the job has no occupation."""
+    jo = session.run("MATCH (:JobPosting {job_id: $j})-[f:FOR_ROLE]->(o:Occupation) "
+                     "RETURN o.onet_soc_code AS soc, o.title AS title, f.edge_id AS e LIMIT 1", j=job_id).single()
+    if not jo:
+        return None
+    rows = session.run("""
+        MATCH (:Candidate {candidate_id: $c})-[h:HELD]->(x:Experience)-[a:AS_ROLE]->(o:Occupation)
+        RETURN x.title AS title, x.duration_years AS y, o.onet_soc_code AS soc, h.edge_id AS e1, a.edge_id AS e2""",
+                       c=candidate_id).data()
+    hit = [r for r in rows if r["soc"] and r["soc"][:6] == jo["soc"][:6]]
+    yrs = sum(r["y"] or 0 for r in hit)
+    return yrs, [r["title"] for r in hit], jo["title"], [jo["e"], *[e for r in hit for e in (r["e1"], r["e2"])]]
+
+
 def bundle(candidate_id: str, job_id: str, drv=None, max_facts: int = 25, cv_text: str | None = None) -> list[Fact]:
     drv = drv or driver()
     facts: list[Fact] = []
@@ -132,6 +171,8 @@ def bundle(candidate_id: str, job_id: str, drv=None, max_facts: int = 25, cv_tex
             LIMIT $n""", j=job_id, c=candidate_id, n=max_facts).data()
         gaps = list({r["sid"]: r for r in gaps}.values())
         for r in gaps:
+            if POST_HIRE.search(r["req"] or ""):
+                continue
             name = r["surface"] or r["skill"]          # the posting's own words, not a possibly wrong O*NET match
             quote = text_mention(cv_text, r["sid"], r["skill"], r["surface"])
             if quote:                                  # not extracted, but the CV text shows it: a strength, not a gap
@@ -161,7 +202,17 @@ def bundle(candidate_id: str, job_id: str, drv=None, max_facts: int = 25, cv_tex
                    sum(x.duration_years) AS summed, collect(h.edge_id) AS held""", j=job_id, c=candidate_id).single()
         if exp:
             have = exp["total"] if exp["total"] is not None else exp["summed"]
-            if have:
+            field = field_years(s, candidate_id, job_id)
+            if field is not None:              # D49: years in roles mapped to the job's O*NET occupation (or its group)
+                yrs, roles, occ, cites = field
+                verdict = "meets" if yrs >= exp["need"] else "falls short of"
+                what = (f"roles mapped to the job's O*NET occupation or a closely related one ({occ}): "
+                        f"{', '.join(roles[:3])}" if roles else f"no role mapped to the job's O*NET occupation ({occ})")
+                facts.append(Fact("experience", f"The posting requires {exp['need']:g}+ years (\"{exp['req']}\"); the CV "
+                                                f"shows about {yrs:.1f} years in {what}, which {verdict} it"
+                                                + (f" (about {have:.1f} years in total across all roles)." if have else "."),
+                                  [exp["e1"], *cites[:5]]))
+            elif have:
                 verdict = "meets" if have >= exp["need"] else "falls short of"
                 facts.append(Fact("experience", f"The posting requires {exp['need']:g}+ years (\"{exp['req']}\"); the CV's "
                                                 f"listed roles add up to about {have:.1f} years in total (across all roles, not only in "
@@ -199,8 +250,12 @@ def template_explanation(candidate_id: str, job_id: str, facts: list[Fact]) -> E
 
 
 EXPLAIN_PROMPT = """Explain to a job seeker how well their CV matches this job. Use ONLY the facts below; each
-fact has an id in brackets. Write 3-6 short sentences: strengths first, then gaps, then one concrete next step
-that follows from a gap or bridge. Every sentence must cite the ids of the facts it uses, e.g. [3] or [1][4].
+fact has an id in brackets. Write exactly this structure, one idea per sentence:
+1-2 sentences on the most important strengths (prefer "relevant", "req_met" and "met" facts),
+1-2 sentences on the most important gaps (prefer "req_gap" facts, then "gap" facts), and
+1 sentence with one concrete next step that follows from a gap or bridge. At most 5 sentences in total: combine
+related gaps into one sentence rather than listing each separately.
+If there are no strengths or no gaps among the facts, say so plainly in one sentence instead of inventing any. Every sentence must cite the ids of the facts it uses, e.g. [3] or [1][4].
 Do not mention anything that is not in the facts. If no fact is a gap, do not claim any gap.
 Name the most important strengths and the most important gaps; do not pad with minor ones. Requirement facts
 (req_met / req_gap) describe whole requirements such as field experience, degrees and licences: use them first.
@@ -238,11 +293,14 @@ REQUIREMENT_PROMPT = """Below are requirements from a job posting and a CV. For 
 shows it is met. Be strict and literal:
 - experience requirements: the years must be in the stated field, role or industry (do not count unrelated years),
   and "recent" requirements need recent experience;
-- education and credential requirements: the CV must state the degree, licence or certificate (or an equivalent the
-  posting accepts);
+- education requirements: a degree in a closely related field counts as met when the posting says "or related",
+  "similar" or "equivalent" (e.g. an MFA in Interior Architecture and Design meets "degree in Interior Design");
+  otherwise a related degree is "partly";
+- credential and licence requirements: the CV must name the licence or certificate; do not assume a state licence;
 - if the CV says something is in progress or planned, it is not met;
 - conditions of employment a CV cannot show (background or credit checks, drug screens, physical ability, work
-  authorization, willingness to travel or work shifts) get status "n/a".
+  authorization, willingness to travel or work shifts) and anything to be done after hiring ("within 24 months",
+  "must obtain", post-hire filings or training) get status "n/a".
 For "met" and "partly", copy a short exact quote (3-20 words) from the CV as evidence.
 Requirements:
 {reqs}
@@ -270,31 +328,108 @@ def requirement_facts(router, job_id: str, cv_text: str | None, *, private: bool
     if not reqs:
         return []
     listing = "\n".join(f"{n}. [{r['imp']} {r['type'].lower()}] {r['text']}" for n, r in enumerate(reqs))
-    try:
-        reply = router.chat("verify_gaps", [{"role": "user", "content": REQUIREMENT_PROMPT.format(
-            reqs=listing, cv=cv_text[:6000])}], private=private, provider=provider, model=model, max_tokens=1500)
-        results = json.loads(reply.text).get("results", [])
-    except Exception:
-        return []
     cv_norm = _norm_ws(cv_text)
-    out = []
-    for x in results if isinstance(results, list) else []:
+
+    def run(k):
         try:
-            n = int(x.get("id"))
-        except (TypeError, ValueError, AttributeError):
+            reply = router.chat("verify_gaps", [{"role": "user", "content": REQUIREMENT_PROMPT.format(
+                reqs=listing, cv=cv_text[:8000])}], private=private, provider=provider, model=model, run=k,
+                max_tokens=1500)
+            res = json.loads(reply.text).get("results", [])
+        except Exception:
+            return {}
+        out = {}
+        for x in res if isinstance(res, list) else []:
+            try:
+                n = int(x.get("id"))
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if 0 <= n < len(reqs):
+                st = str(x.get("status", "")).lower()
+                q = str(x.get("quote") or "")
+                if st in ("met", "partly") and not (len(q) >= 3 and _norm_ws(q) in cv_norm):
+                    st = "unverified"                 # a met/partly verdict needs a real CV quote
+                out[n] = (st, q, str(x.get("why") or "").strip().rstrip("."))
+        return out
+
+    first, second = run(0), run(1)                # D49: two independent checks must agree
+    post_hire = POST_HIRE
+    out = []
+    for n in sorted(set(first) & set(second)):
+        (s1, quote, why), (s2, q2, _) = first[n], second[n]
+        if s1 == "not_met" and s2 == "not_met":
+            status = "not_met"
+        elif s1 in ("met", "partly") and s2 in ("met", "partly"):
+            status = "met" if s1 == s2 == "met" else "partly"
+        else:
+            continue                              # disagreement or n/a: no claim either way
+        r = reqs[n]
+        if post_hire.search(r["text"]):
             continue
-        if not 0 <= n < len(reqs):
-            continue
-        r, status = reqs[n], str(x.get("status", "")).lower()
-        quote, why = str(x.get("quote") or ""), str(x.get("why") or "").strip().rstrip(".")
         imp = r["imp"].lower()
-        if status in ("met", "partly") and len(quote) >= 3 and _norm_ws(quote) in cv_norm:
+        if status in ("met", "partly"):
             verb = "meets" if status == "met" else "partly meets"
             out.append(Fact("req_met", f'The posting\'s {imp} {r["type"].lower()} requirement "{r["text"]}": the CV '
                                        f'{verb} it ("{quote}"){"; " + why if why and status == "partly" else ""}.', [r["e"]]))
         elif status == "not_met":
             out.append(Fact("req_gap", f'The posting\'s {imp} {r["type"].lower()} requirement "{r["text"]}" is not '
                                        f'shown in the CV{"; " + why if why else ""}.', [r["e"]]))
+    return out
+
+
+RELEVANT_PROMPT = """A job posting and a CV are below. Pick the 1 or 2 pieces of the candidate's experience that are
+most relevant to the posting's main duties. For each, copy an exact quote from the CV (5-25 words) and name the
+posting duty it matches in a few words. Pick only genuinely relevant experience; reply with an empty list if none.
+Job title: {title}
+Posting:
+{job}
+CV text:
+{cv}
+Reply JSON {{"relevant": [{{"quote": "<exact CV words>", "duty": "<posting duty, max 12 words>"}}]}}."""
+
+
+def relevant_experience(router, candidate_id: str, job_id: str, cv_text: str | None, *, private: bool,
+                        provider=None, model=None, drv=None) -> list[Fact]:
+    """D49: the CV's most job-relevant experience as cited strengths. The quote must occur in the CV text, and the
+    fact cites the HELD edge of the experience whose Evidence overlaps the quote most (no overlap -> no fact)."""
+    if not cv_text or router is None:
+        return []
+    drv = drv or driver()
+    with drv.session() as s:
+        job = s.run("MATCH (j:JobPosting {job_id: $j}) RETURN j.title AS t", j=job_id).single()
+        held = s.run("""MATCH (:Candidate {candidate_id: $c})-[h:HELD]->(x:Experience)
+                        OPTIONAL MATCH (ev:Evidence) WHERE ev.evidence_id IN h.evidence_ids
+                        RETURN h.edge_id AS e, x.title AS title, collect(ev.text) AS ev""", c=candidate_id).data()
+    if not held:
+        return []
+    jtext = job_text_for(job_id)
+    if not jtext:
+        return []
+    try:
+        reply = router.chat("verify_gaps", [{"role": "user", "content": RELEVANT_PROMPT.format(
+            title=(job or {}).get("t") or "", job=jtext[:8000], cv=cv_text[:8000])}], private=private,
+            provider=provider, model=model, max_tokens=700)
+        picks = json.loads(reply.text).get("relevant", [])
+    except Exception:
+        return []
+    cv_norm, out = _norm_ws(cv_text), []
+    starts = []                                   # where each role's header (its Evidence span) sits in the CV
+    for h in held:
+        pos = [cv_norm.find(_norm_ws(e)) for e in h["ev"] if e]
+        pos = [p for p in pos if p >= 0]
+        if pos:
+            starts.append((min(pos), h))
+    for x in (picks if isinstance(picks, list) else [])[:2]:
+        quote, duty = str((x or {}).get("quote", "")), str((x or {}).get("duty", "")).strip().rstrip(".")
+        qpos = cv_norm.find(_norm_ws(quote))
+        if len(quote) < 5 or qpos < 0 or not duty:
+            continue
+        before = [(p, h) for p, h in starts if p <= qpos]
+        if not before:                            # not under any role (e.g. a skills list): no HELD edge to cite
+            continue
+        best = max(before, key=lambda t: t[0])[1]
+        out.append(Fact("relevant", f'For the posting\'s duty "{duty}", the CV\'s role "{best["title"]}" states "{quote}".',
+                        [best["e"]]))
     return out
 
 
@@ -313,7 +448,7 @@ def verify_gaps(router, facts: list[Fact], cv_text: str | None, *, private: bool
                          .replace("The required ", "") for n, i in enumerate(gaps))
     try:
         reply = router.chat("verify_gaps", [{"role": "user", "content": VERIFY_GAPS_PROMPT.format(
-            gaps=listing, cv=cv_text[:6000])}], private=private, provider=provider, model=model, max_tokens=900)
+            gaps=listing, cv=cv_text[:8000])}], private=private, provider=provider, model=model, max_tokens=900)
         shown = json.loads(reply.text).get("shown", [])
     except Exception:
         return facts
@@ -397,7 +532,7 @@ def critic(router, sentences: list[dict], facts: list[Fact], *, private: bool, p
         cited = "\n".join(f"[{i}] {facts[i].text}" for i in s["fact_idx"])
         try:
             v = json.loads(router.chat("critic", [{"role": "user", "content": CRITIC_PROMPT.format(
-                sentence=s["text"], facts=cited, cv=(cv_text or "(not available)")[:6000])}], private=private,
+                sentence=s["text"], facts=cited, cv=(cv_text or "(not available)")[:8000])}], private=private,
                 max_tokens=200, provider=provider, model=model).text)
             ok = bool(v.get("supported"))
             out.append({"verdict": "supported" if ok else "rejected", "reason": v.get("reason", "")})
@@ -412,16 +547,15 @@ def explain(candidate_id: str, job_id: str, router=None, *, private: bool = True
     facts = bundle(candidate_id, job_id, cv_text=cv_text)
     if method == "template" or router is None:
         return template_explanation(candidate_id, job_id, facts), facts
-    facts = enrich(router, facts, job_id, cv_text, private=private)
+    facts = enrich(router, facts, job_id, cv_text, private=private, candidate_id=candidate_id)
     return llm_explanation(router, candidate_id, job_id, facts, private=private, cv_text=cv_text, **kw), facts
 
 
 def enrich(router, facts: list[Fact], job_id: str, cv_text: str | None, *, private: bool, provider=None,
-           model=None) -> list[Fact]:
-    """D47 semantic gap check + D48 requirement-level facts. The total-years fact is dropped when an experience
-    requirement got its own field-specific verdict (it invited "17 years in the field" claims)."""
+           model=None, candidate_id: str | None = None) -> list[Fact]:
+    """D47 semantic gap check + D48 requirement-level facts + D49 most-relevant-experience facts."""
     facts = verify_gaps(router, facts, cv_text, private=private, provider=provider, model=model)
     req = requirement_facts(router, job_id, cv_text, private=private, provider=provider, model=model)
-    if any("experience requirement" in f.text for f in req):
-        facts = [f for f in facts if f.kind != "experience"]
-    return req + facts
+    rel = relevant_experience(router, candidate_id, job_id, cv_text, private=private, provider=provider,
+                              model=model) if candidate_id else []
+    return req + facts + rel

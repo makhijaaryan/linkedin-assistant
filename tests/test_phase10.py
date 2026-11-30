@@ -122,3 +122,13 @@ def test_explanation_never_empty_and_prose_has_no_ids():
     ex = llm_explanation(Stub(), "c", "j", facts, private=False)
     assert ex.sentences and ex.method.endswith("template_fallback")
     assert all("[" not in s["text"] for s in ex.rejected)
+
+
+def test_post_hire_filter():
+    from agents.explainer import POST_HIRE
+    for t in ("Contracting Professional Certification must be met within 24-months of hire.",
+              "Submit a Confidential Financial Disclosure Report (OGE450) upon entry, and annually thereafter.",
+              "CCHT certification (for dialysis unit only)", "Fundamentals of Nursing Course if a nursing student"):
+        assert POST_HIRE.search(t), t
+    for t in ("Bachelor's degree in Accounting", "Current Georgia Certified Nursing Assistant", "5+ years of B2B sales"):
+        assert not POST_HIRE.search(t), t
