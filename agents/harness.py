@@ -18,7 +18,7 @@ from langgraph.graph import END, START, StateGraph
 from agents import explainer, optimizer, outreach
 from extraction import crf, llm
 from graph.build import Builder, driver
-from graph.normalize import Normalizer, OccupationNormalizer
+from graph.normalize import Normalizer, OccupationMapper
 from ranking import live
 from ranking.cascade import Corpus, new_cv_query
 from ranking.graph_features import GraphView
@@ -68,7 +68,7 @@ def corpus_for(job_id: str) -> Corpus:
 
 @lru_cache(maxsize=1)
 def normalizers():
-    return Normalizer("modern", get_router()), OccupationNormalizer()
+    return Normalizer("modern", get_router()), OccupationMapper(get_router())   # D50: occupation from title + text
 
 
 def _timed(name, fn, state):
@@ -120,6 +120,7 @@ def ensure_jobs_in_graph(job_ids: list[str]) -> list[str]:
     docs = pd.DataFrame(docs)
     norm, occ = normalizers()
     b = Builder(docs, norm, occ)
+    b.public = set(get_router().cfg["public_sources"])     # public postings may use hosted models (D2)
     for r in rows:
         b.add_doc(r)
     b.finalize()

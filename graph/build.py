@@ -29,7 +29,7 @@ from dotenv import load_dotenv
 from neo4j import GraphDatabase
 
 from eval.extraction_eval import find_span
-from graph.normalize import Normalizer, OccupationNormalizer, clean, taxonomy
+from graph.normalize import Normalizer, OccupationMapper, OccupationNormalizer, clean, taxonomy
 
 EXTRACTIONS = Path("data/processed/extractions")
 SNAPSHOTS = Path("data/processed/graph_snapshots")
@@ -107,7 +107,7 @@ def company_key(name: str) -> str:
 
 
 class Builder:
-    def __init__(self, docs: pd.DataFrame, normalizer: Normalizer, occ: OccupationNormalizer):
+    def __init__(self, docs: pd.DataFrame, normalizer: Normalizer, occ: "OccupationMapper | OccupationNormalizer"):
         self.g = GraphBatch()
         self.docs = docs.set_index("doc_id")
         self.norm, self.occ = normalizer, occ
@@ -115,6 +115,15 @@ class Builder:
         self.public = set()
         self.skill_mentions = []         # (doc_id, name, context, callback args) to normalize in one batch
         self.stats = defaultdict(int)
+
+    def occupation(self, title: str, context: str, doc_id: str, kind: str):
+        """O*NET occupation for a role or posting. OccupationMapper (D50) uses the surrounding text and, for private
+        documents, only local models; the old OccupationNormalizer (title only) is still accepted."""
+        if isinstance(self.occ, OccupationMapper):
+            private = self.docs.at[doc_id, "source"] not in self.public
+            soc, t, how = self.occ.map(title, context, kind=kind, private=private)
+            return soc, t, 1.0 if how.startswith("llm") else 0.5
+        return self.occ.normalize([title])[0]
 
     def add_location(self, owner: tuple, loc: dict | None, ctx):
         if not loc:
@@ -156,7 +165,7 @@ class Builder:
                     self.g.node("Company", ck, name=name)
                     self.g.rel("POSTED_BY", owner, ("Company", ck), "Extracted", [eid], extractor=extractor)
                 else:
-                    soc, title, score = self.occ.normalize([name])[0]
+                    soc, title, score = self.occupation(name, text[:1500], doc_id, "job posting")
                     if soc:
                         self.g.node("Occupation", soc, title=title)
                         self.g.rel("FOR_ROLE", owner, ("Occupation", soc), "Extracted", [eid], extractor=extractor,
@@ -204,7 +213,8 @@ class Builder:
                     ck = company_key(x["company"])
                     self.g.node("Company", ck, name=x["company"])
                     self.g.rel("AT", ("Experience", xk), ("Company", ck), "Extracted", [eid], extractor=extractor)
-                soc, title, score = self.occ.normalize([x["title"]])[0]
+                ce = (x.get("evidence") or {}).get("char_end") or 0
+                soc, title, score = self.occupation(x["title"], text[ce: ce + 900], doc_id, "CV role")
                 if soc:
                     self.g.node("Occupation", soc, title=title)
                     self.g.rel("AS_ROLE", ("Experience", xk), ("Occupation", soc), "Extracted", [eid],
@@ -398,7 +408,8 @@ def main():
         Path("data/interim/graph_ids.txt").write_text("\n".join(ids))
         docs = load_docs("ids:data/interim/graph_ids.txt")
         router = None if a.no_llm else Router(cfg)
-        b = Builder(docs, Normalizer(cfg.get("graph", {}).get("normalizer", "modern"), router), OccupationNormalizer())
+        b = Builder(docs, Normalizer(cfg.get("graph", {}).get("normalizer", "modern"), router),
+                    OccupationMapper(router) if router is not None else OccupationNormalizer())
         b.public = set(cfg["public_sources"])
         for r in rows:
             b.add_doc(r)

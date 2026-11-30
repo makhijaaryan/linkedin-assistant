@@ -132,3 +132,25 @@ def test_post_hire_filter():
         assert POST_HIRE.search(t), t
     for t in ("Bachelor's degree in Accounting", "Current Georgia Certified Nursing Assistant", "5+ years of B2B sales"):
         assert not POST_HIRE.search(t), t
+
+
+def test_builder_uses_context_occupation_mapper():
+    import pandas as pd
+    from graph.build import Builder
+    from graph.normalize import OccupationMapper
+
+    class Stub:                                    # picks the candidate whose title says "Real Estate"
+        cfg = {"public_sources": ["kaggle_resume_dataset"]}
+
+        def chat(self, task, messages, **kw):
+            import re
+            opts = re.findall(r"^(\d+)\. (.+?) \(", messages[0]["content"], re.M)
+            pick = next((n for n, t in opts if "Real Estate" in t), None)
+            return type("R", (), {"text": f'{{"choice": {pick if pick is not None else "null"}}}'})()
+
+    docs = pd.DataFrame([{"doc_id": "d1", "source": "kaggle_resume_dataset", "text": "x"}])
+    b = Builder(docs, normalizer=None, occ=OccupationMapper(Stub()))
+    b.public = {"kaggle_resume_dataset"}
+    soc, title, _ = b.occupation("Sales Agent", "Prepare contracts, leases and deeds; show residential properties to "
+                                               "buyers; real estate listings.", "d1", "CV role")
+    assert title and "Real Estate" in title
