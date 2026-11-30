@@ -236,3 +236,73 @@ class OccupationNormalizer:
             r = self.t.iloc[j]
             out.append((r.soc, r.title, score) if score >= self.accept else (None, None, score))
         return out
+
+
+OCC_PROMPT = """Which O*NET occupation best describes this {kind}? Use the title AND the description of the work.
+Choose by the main FUNCTION of the work (what the person does all day), not the industry or topic: e.g. public
+relations work in a climate-tech company is Public Relations, a loans administrative assistant is an administrative
+assistant, a print designer is a Graphic Designer, a contract specialist who runs procurements is a Purchasing Agent.
+Pick exactly one option by its number, or null if none fits. Prefer the specific occupation the work belongs to
+(e.g. a real-estate "Sales Agent" is a Real Estate Sales Agent, not an Insurance Sales Agent; an administrative
+assistant in a hospital lab is a Medical Secretary or Administrative Assistant, not a Business Operations Specialist).
+Title: "{title}"
+Description of the work:
+{context}
+Options:
+{options}
+Reply JSON {{"choice": <option number or null>}}."""
+
+
+class OccupationMapper:
+    """D50: role/posting -> O*NET occupation with context. Candidates = top title matches (char TF-IDF over O*NET
+    titles + alternate titles) + top description matches (word TF-IDF over occupation descriptions, using the role's
+    own text); an LLM picks one of them or none (route normalize_occupation; private text stays local). The LLM can
+    only choose a listed code, never invent one."""
+
+    def __init__(self, router=None):
+        self.titles = OccupationNormalizer(accept=0.0)
+        occ = pd.read_csv(ONET / "occupation_data.csv").rename(columns={"O*NET-SOC Code": "soc", "Title": "title"})
+        self.occ = occ.set_index("soc")
+        self.dvec = TfidfVectorizer(stop_words="english", sublinear_tf=True, ngram_range=(1, 2), min_df=1)
+        self.D = self.dvec.fit_transform(occ["title"] + ". " + occ["Description"].fillna(""))
+        self.dsoc = occ["soc"].tolist()
+        self.router = router
+
+    def candidates(self, title: str, context: str, k_title: int = 8, k_desc: int = 8) -> list[tuple[str, str]]:
+        key = re.sub(r"\s+", " ", SENIORITY_WORDS.sub(" ", PARENS.sub("", str(title)))).strip().lower()
+        sims = (self.titles.vec.transform([key]) @ self.titles.X.T).toarray()[0]
+        out = []
+        for j in np.argsort(-sims)[: 4 * k_title]:
+            soc = self.titles.t.iloc[j].soc
+            if soc not in out:
+                out.append(soc)
+            if len(out) >= k_title:
+                break
+        ds = (self.dvec.transform([f"{title}. {context}"]) @ self.D.T).toarray()[0]
+        for j in np.argsort(-ds)[:k_desc]:
+            if self.dsoc[j] not in out:
+                out.append(self.dsoc[j])
+        return [(soc, self.occ.at[soc, "title"]) for soc in out if soc in self.occ.index]
+
+    def map(self, title: str, context: str, *, kind: str = "job role", private: bool = True, provider=None,
+            model=None) -> tuple[str | None, str | None, str]:
+        cands = self.candidates(title, context)
+        if not cands:
+            return None, None, "none"
+        if self.router is None:
+            return cands[0][0], cands[0][1], "tfidf"
+        opts = "\n".join(f"{n}. {t} ({soc})" for n, (soc, t) in enumerate(cands))
+        try:
+            reply = self.router.chat("normalize_occupation", [{"role": "user", "content": OCC_PROMPT.format(
+                kind=kind, title=title, context=context[:1500], options=opts)}], private=private,
+                provider=provider, model=model, max_tokens=200)
+            choice = json.loads(reply.text).get("choice")
+        except Exception:
+            return cands[0][0], cands[0][1], "tfidf"
+        if choice is None:
+            return None, None, "llm-none"
+        try:
+            soc, t = cands[int(choice)]
+        except (ValueError, TypeError, IndexError):
+            return cands[0][0], cands[0][1], "tfidf"
+        return soc, t, "llm"

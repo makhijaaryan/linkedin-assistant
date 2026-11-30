@@ -380,7 +380,8 @@ def reasons() -> dict:
 STAGES = [("before fixes", Path("data/processed/annotation/agreement_ratings_prefix.csv")),
           ("after fix 1 (D46)", Path("data/processed/annotation/agreement_ratings_fix1.csv")),
           ("after fix 2 (D47)", Path("data/processed/annotation/agreement_ratings_fix2.csv")),
-          ("after fix 3 (D48)", Path("data/processed/annotation/agreement_ratings_fix3.csv"))]
+          ("after fix 3 (D48)", Path("data/processed/annotation/agreement_ratings_fix3.csv")),
+          ("after fix 4 (D49)", Path("data/processed/annotation/agreement_ratings_fix4.csv"))]
 PREFIX_RATINGS = STAGES[0][1]
 
 
@@ -497,7 +498,7 @@ def markdown(o: dict) -> str:
         L.append("")
     ba = o.get("before_after_fix")
     if ba:
-        L += ["## Explanation quality: current explainer vs. earlier versions (D46-D49, post-hoc)", "",
+        L += ["## Explanation quality: current explainer vs. earlier versions (D46-D50, post-hoc)", "",
               "| Rated by, compared with | n | earlier | current | items better / worse | Wilcoxon p |", "|---|---|---|---|---|---|"]
         L += [f"| {k} | {v['n']} | {v['before']} | {v['after']} | {v['improved_items']} / {v['worse_items']} | {v['wilcoxon_p']} |"
               for k, v in ba.items()]
