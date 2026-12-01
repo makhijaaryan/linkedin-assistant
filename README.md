@@ -1,11 +1,6 @@
 # LinkedIn Assistant — Explainable, Open-Weight LLM Job Matching
 
-CSE 573 (Fall 2026), Group 3, Project 3. A job-matching assistant whose agent pipeline stays fixed while a model
-router sends each sub-task to an open-weight model (local Ollama or hosted ASU Voyager); a proprietary model
-(Azure `gpt-5-mini`) is only a measured baseline. Extracted facts go into a Neo4j graph built on an 11-type
-ontology, where every edge points back to an evidence span in the source text. Ranking is a cascade (filters →
-BM25 / TF-IDF / Jaccard → MiniLM dense + RRF → LambdaMART with graph features → cross-encoder → MMR), and
-explanations may only state facts the graph can cite.
+A job-matching assistant whose agent pipeline stays fixed while a model router sends each sub-task to an open-weight model (local Ollama or hosted ASU Voyager); a proprietary model (Azure `gpt-5-mini`) is only a measured baseline. Extracted facts go into a Neo4j graph built on an 11-type ontology, where every edge points back to an evidence span in the source text. Ranking is a cascade (filters → BM25 / TF-IDF / Jaccard → MiniLM dense + RRF → LambdaMART with graph features → cross-encoder → MMR), and explanations may only state facts the graph can cite.
 
 The full write-up is `report/REPORT_FINAL.md` (built from `report/REPORT.md` and `eval/results/`). Numbers like
 D30 in code comments and the report refer to entries in the project's decision log.
@@ -127,7 +122,7 @@ privacy status, and a toggle switches between light (default) and dark mode.
 
 | Page                 | What it does                                                                                                                                                                                                       |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Home                 | Landing page: what the app does, how it works, and two ways to start (upload a CV, or try a public sample in one click) |
+| Home                 | Landing page: what the app does, how it works, and two ways to start (upload a CV, or try a public sample in one click)                                                                                            |
 | Dashboard            | Profile summary, top matches, index and graph statistics                                                                                                                                                           |
 | My profile           | Upload a CV (PDF/DOCX/TXT), paste text, or pick a public Kaggle sample; parse with the CRF (seconds) or the local LLM (1–3 min); review and correct skills                                                         |
 | Job matches          | Search the Kaggle index (20,000 LinkedIn postings, Dec 2023 – Apr 2024) or **live Adzuna jobs**; filters; any ranking method; per-card skill overlap, job description, score breakdown and a cited "Why this job?" |
