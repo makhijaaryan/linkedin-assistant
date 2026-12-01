@@ -94,7 +94,7 @@ def frontend() -> tuple[float, str]:
 STEPS = {"graph rebuilt": ".cache/graph_rebuilt", "extraction eval": "eval/results/extraction_benchmark.json",
          "graph eval": "eval/results/graph_eval_llm.json", "ranking eval + LTR": "eval/results/ranking_eval_llm_label.json",
          "SPO ablation": "eval/results/spo_ablation.json", "QLoRA data": "data/processed/distill/train.jsonl",
-         "QLoRA trained": ".cache/qlora_done", "explanation sheet": "data/processed/annotation/explanations_60.csv",
+         "QLoRA evaluated": "eval/results/qlora_eval.json", "explanation sheet": "data/processed/annotation/explanations_60.csv",
          "summary": ".cache/summary_final"}
 
 

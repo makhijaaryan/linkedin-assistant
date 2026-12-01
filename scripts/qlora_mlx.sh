@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SUPERSEDED by the Colab T4 run (notebooks/qlora_extraction.ipynb + scripts/qlora_t4_serve.sh, D53). Kept for the record.
 # RQ2 student on the laptop (D34): teacher export -> MLX LoRA on Qwen2.5-7B-Instruct-4bit -> local OpenAI-compatible
 # server on :8090 (config provider `mlx`, private_ok). Needs Ollama idle (~8–10 GB). Usage:
 #   scripts/qlora_mlx.sh export | train | serve

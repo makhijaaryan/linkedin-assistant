@@ -53,7 +53,7 @@ Word template. Every extracted edge must be SUPPORTED_BY an Evidence node holdin
 
 **Model router.** One OpenAI-compatible client for every provider; `config.yaml` maps each task to a provider/model,
 so a model swap is one line. The router enforces the privacy rule (a `private=True` call may only reach a provider
-marked `private_ok`, i.e. local Ollama or the local MLX server), caches by content hash, retries with back-off, never
+marked `private_ok`, i.e. local Ollama or the local llama.cpp server for the LoRA student), caches by content hash, retries with back-off, never
 silently falls back when a benchmark pins a model, and logs tokens, latency and list-price cost for every call.
 
 **Extraction.** Documents are cut into 200–500-word chunks with 10% overlap; each chunk is extracted to ontology JSON,
@@ -143,7 +143,8 @@ latency, and non-inferiority margins of 3 F1 points and 0.02 nDCG@10.
 - **Proprietary baseline.** `gpt-5-mini` replaced the planned Gemini/OpenRouter baseline (free tiers were too small)
   and cannot run at temperature 0, so its three runs also measure sampling variance.
 - **Local hardware.** Local inference on a 16 GB laptop (~13–17 tokens/s) limited how many local models finished the
-  full benchmark; the QLoRA student was trained with MLX on a 4-bit base instead of NF4 on a CUDA GPU (D34).
+  full benchmark. The QLoRA student was trained on a free Colab T4 (fp16, no bf16) and served as a runtime adapter with
+  llama.cpp, since Ollama no longer loads LoRA adapters (D52, D53).
 
 ## 7. Conclusion
 
@@ -151,4 +152,4 @@ latency, and non-inferiority margins of 3 F1 points and 0.02 nDCG@10.
 
 ## References
 
-See the proposal's reference list [1]–[19]; additionally MLX-LM (Apple, 2024) for LoRA on Apple silicon.
+See the proposal's reference list [1]–[19]; additionally llama.cpp (ggml-org) for serving the LoRA adapter, and MLX-LM (Apple, 2024) for the earlier laptop LoRA run.

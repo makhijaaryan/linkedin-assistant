@@ -52,7 +52,7 @@ Word template. Every extracted edge must be SUPPORTED_BY an Evidence node holdin
 
 **Model router.** One OpenAI-compatible client for every provider; `config.yaml` maps each task to a provider/model,
 so a model swap is one line. The router enforces the privacy rule (a `private=True` call may only reach a provider
-marked `private_ok`, i.e. local Ollama or the local MLX server), caches by content hash, retries with back-off, never
+marked `private_ok`, i.e. local Ollama or the local llama.cpp server for the LoRA student), caches by content hash, retries with back-off, never
 silently falls back when a benchmark pins a model, and logs tokens, latency and list-price cost for every call.
 
 **Extraction.** Documents are cut into 200–500-word chunks with 10% overlap; each chunk is extracted to ontology JSON,
@@ -237,7 +237,8 @@ Sentences shown after the critic, judged against the graph facts they cite (Clau
 - **Proprietary baseline.** `gpt-5-mini` replaced the planned Gemini/OpenRouter baseline (free tiers were too small)
   and cannot run at temperature 0, so its three runs also measure sampling variance.
 - **Local hardware.** Local inference on a 16 GB laptop (~13–17 tokens/s) limited how many local models finished the
-  full benchmark; the QLoRA student was trained with MLX on a 4-bit base instead of NF4 on a CUDA GPU (D34).
+  full benchmark. The QLoRA student was trained on a free Colab T4 (fp16, no bf16) and served as a runtime adapter with
+  llama.cpp, since Ollama no longer loads LoRA adapters (D52, D53).
 
 ## 7. Conclusion
 
@@ -247,7 +248,7 @@ All numbers below come from the frozen test splits and are Claude-judged where m
 
 **Local models.** On a fixed 60-document public subset, the local Ollama models were below the proprietary baseline and failed non-inferiority: gemma2-9b 55.2 (-4.2), llama3.1-8b 53.4 (-7.2), qwen2.5-7b 46.1 (-12.5). All three still beat the CRF baseline by 22 to 31 F1 points. They took 3.7 to 4.9 minutes per document on this laptop, so they are a privacy option for CVs, not a throughput option.
 
-**RQ2, LoRA student.** Not answered. The laptop trained at about 30 s per example, validation loss started rising after example 100, and the example-100 checkpoint produced runaway outputs (evidence quotes that copy most of the document and hit the token cap). It was run on 10 documents only and scored F1 14.6, below the CRF baseline. The comparison in Table II ("14.6 vs 64.0") sets the student on 10 documents against the teacher on 120, so it is not like-for-like. A proper RQ2 run needs the full teacher set trained for a full epoch on a GPU (the Colab/Kaggle notebook in `extraction/qlora/`).
+**RQ2, LoRA student.** Partly. A QLoRA adapter on Qwen2.5-7B-Instruct, trained on a Colab T4 with 858 chunks labeled by gpt-oss-120b (2 epochs, validation loss 0.121 → 0.112), reached micro-F1 57.0 on the 60-document local subset. That is +7.9 F1 over the same weights zero-shot (paired, 95% CI [+3.1, +12.2], Holm p = 0.009), which lifts the weakest local model to the level of llama3.1-8b and gemma2-9b (no significant difference). It stayed 5.6 points below its teacher ([−10.0, −1.9]), so the pre-registered δ = 3 non-inferiority target is not met, and it is below every hosted model. It is weakest on projects (14 F1) and locations (30 F1), which the teacher's labels rarely covered. Median latency fell from 226 s to 84 s per document, partly because the adapter is served by llama.cpp rather than Ollama (Ollama no longer loads LoRA adapters, D53). An earlier laptop (MLX) run on 10 documents (14.6 F1, D38) is superseded.
 
 **RQ3, ontology vs. free-form SPO.** The ontology-guided graph is 4.4 times smaller (5,222 vs. 22,968 nodes) with the same duplicate-node rate (9.1% vs. 9.0%, p = 0.69). Ranking quality did not differ significantly (nDCG@10 0.819 ontology vs. 0.840 SPO, p = 0.13, 25 profiles), and the point estimate favors SPO. The ontology's benefit here is a compact, cited graph, not better ranking.
 
@@ -255,8 +256,8 @@ All numbers below come from the frozen test splits and are Claude-judged where m
 
 **RQ4, grounded explanations.** On 60 public (profile, job) pairs, 852 explanation sentences shown after the critic were judged against the graph facts they cite (Claude-judged). The template baseline was fully faithful (244/244), and gpt-5-mini reached 98.3% [95.6, 99.3]. The open-weight explainers did not reach the 0.95 target: gpt-oss-120b 91.5% [86.6, 94.7] and the local llama3.1-8b 88.9% [83.6, 92.6]. Most unsupported sentences attribute the total years of experience to a specific field, or treat a skill that is only related as matched. At the explanation level, 93% of gpt-5-mini explanations were fully supported vs. 72% for gpt-oss-120b and 65% for llama3.1-8b (McNemar p_holm = 0.004 and 0.001). Every shown sentence carried a citation, so the critic catches missing citations but not overclaims.
 
-**Limitations.** Relevance, gold extraction, dedupe, skill-mention, edge and explanation-faithfulness labels were produced by Claude (D30), with no independent human check; ranking uses 25 public profiles only because the 15 `resume_corpus` profiles stay private; the local tier uses 60 documents, the student 10; the blind A/B study is pending.
+**Limitations.** Relevance, gold extraction, dedupe, skill-mention, edge and explanation-faithfulness labels were produced by Claude (D30), with no independent human check; ranking uses 25 public profiles only because the 15 `resume_corpus` profiles stay private; the local tier and the LoRA student use 60 documents; the blind A/B study is pending.
 
 ## References
 
-See the proposal's reference list [1]–[19]; additionally MLX-LM (Apple, 2024) for LoRA on Apple silicon.
+See the proposal's reference list [1]–[19]; additionally llama.cpp (ggml-org) for serving the LoRA adapter, and MLX-LM (Apple, 2024) for the earlier laptop LoRA run.
