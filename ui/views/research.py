@@ -114,9 +114,29 @@ with tabs[4]:
 with tabs[5]:
     q = svc.result("qlora_eval.json")
     if not q:
-        pending("needs the teacher labels (running) and the QLoRA training run.")
+        pending("needs the student's benchmark run, then `python -m eval.qlora_eval`.")
     else:
-        st.json(q, expanded=False)
+        h = q["headline"]
+        st.caption(f"`{q['student']}`: Qwen2.5-7B + QLoRA adapter distilled from `{q['teacher']}`, on the same "
+                   f"weights as the zero-shot `qwen2.5:7b` (D52/D53). {q['n_docs']} public test docs, paired tests, "
+                   "Holm-corrected.")
+        c = st.columns(4)
+        c[0].metric("Student micro-F1", f"{q['student_micro_f1']:.1f}")
+        c[1].metric("Gain over its base", f"{h['lora_gain_over_base']:+.1f}",
+                    help=f"95% CI [{h['lora_gain_ci'][0]:+.1f}, {h['lora_gain_ci'][1]:+.1f}], "
+                         f"p (Holm) = {h['lora_gain_p_holm']:.4f}")
+        c[2].metric("vs teacher", f"{h['vs_teacher']:+.1f}",
+                    help=f"95% CI [{h['vs_teacher_ci'][0]:+.1f}, {h['vs_teacher_ci'][1]:+.1f}]; target: within "
+                         f"{q['delta']:.0f} points")
+        c[3].metric("Within 3 pts of teacher", "yes" if h["within_delta_of_teacher"] else "no")
+        rows = pd.DataFrame({o: {"student F1": r["student_f1"], "other F1": r["other_f1"], "ΔF1": r["mean_diff"],
+                                 "CI low": r["ci_low"], "CI high": r["ci_high"], "p (Holm)": r["p_holm"]}
+                             for o, r in q["comparisons"].items()}).T.sort_values("other F1", ascending=False)
+        st.dataframe(rows.round(3), width="stretch")
+        if q.get("training"):
+            tr = pd.DataFrame([r for r in q["training"] if "eval_loss" in r])[["step", "eval_loss"]]
+            st.plotly_chart(px.line(tr, x="step", y="eval_loss", markers=True, title="Validation loss (T4 run)"),
+                            width="stretch")
 with tabs[6]:
     st.caption("Post-submission feedback work (D41–D43): Rasch endorsement tiers, a statistical skill-order layer, "
                "and rater agreement on the top 20 jobs of 4 public resumes. Tiers are a provisional corpus proxy, "

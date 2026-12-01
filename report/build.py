@@ -111,13 +111,27 @@ def graph_block() -> str:
 
 
 def qlora_block() -> str:
-    ext = load("extraction_benchmark.json")
-    student = next((k for k in (ext or {}).get("results", {}) if k.startswith(("llamacpp__", "mlx__"))), None)
-    if not student:
-        return pending("the QLoRA student (scripts/qlora_t4_serve.sh, D53) and its benchmark run")
-    r = ext["results"]
-    line = lambda k: f"{k}: {100 * r[k]['micro_f1_mean_sd'][0]:.1f}" if k in r else f"{k}: n/a"
-    return "Micro-F1 — " + "; ".join(line(k) for k in (student, "asu__gpt-oss-120b", "ollama__qwen2.5-7b", "crf")) + "."
+    q = load("qlora_eval.json")
+    if not q:
+        return pending("the QLoRA student's benchmark run (D53), then `python -m eval.qlora_eval`")
+    h, c = q["headline"], q["comparisons"]
+    rows = {o: {"student F1": round(r["student_f1"], 1), "other F1": round(r["other_f1"], 1),
+                "ΔF1": f"{r['mean_diff']:+.1f}", "95% CI": f"[{r['ci_low']:+.1f}, {r['ci_high']:+.1f}]",
+                "p (Holm)": f"{r['p_holm']:.4f}"}
+            for o, r in sorted(c.items(), key=lambda kv: -kv[1]["other_f1"])}
+    return (f"Qwen2.5-7B-Instruct with a QLoRA adapter (r = 16) distilled from `{q['teacher']}` labels "
+            f"(858 training chunks, Colab T4, 2 epochs), served as a runtime adapter on the same Q4_K_M weights as "
+            f"the zero-shot `qwen2.5:7b` (D52/D53). On the {q['n_docs']}-document local subset its micro-F1 is "
+            f"{q['student_micro_f1']:.1f}. The adapter adds {h['lora_gain_over_base']:+.1f} F1 over its own base "
+            f"(95% CI [{h['lora_gain_ci'][0]:+.1f}, {h['lora_gain_ci'][1]:+.1f}], Holm p = {h['lora_gain_p_holm']:.4f}) "
+            f"and cuts median latency from {q['latency_p50_s_base']:.0f} s to {q['latency_p50_s']:.0f} s per document. "
+            f"It is {abs(h['vs_teacher']):.1f} points below the teacher "
+            f"(CI [{h['vs_teacher_ci'][0]:+.1f}, {h['vs_teacher_ci'][1]:+.1f}]), so the δ = {q['delta']:.0f} "
+            f"non-inferiority target is **not met**. The student matches the other local 7–9B models "
+            f"(no significant difference) and stays below every hosted model.\n\n"
+            + pd.DataFrame(rows).T.to_markdown()
+            + "\n\nPer-doc F1 on the documents both models share. The latency gain is partly the serving stack "
+            "(llama.cpp server vs. Ollama under load), not only the adapter.")
 
 
 def explanations_block() -> str:

@@ -104,15 +104,18 @@ def main():
     else:
         add("R4 / RQ4", "nDCG@10, MRR, P@5 on 40 profiles", "+15% nDCG over BM25",
             "PENDING: 800 relevance labels (streamlit run ui/judge.py)")
-    student = next((k for k in (ext or {}).get("results", {}) if k.startswith(("llamacpp__", "mlx__"))), None)
-    teacher = "asu__gpt-oss-120b"
-    if student and teacher in ext["results"]:
-        s_f1, t_f1 = (100 * ext["results"][k]["micro_f1_mean_sd"][0] for k in (student, teacher))
-        add("R5 / RQ2", f"LoRA student F1 vs teacher ({student})", "within 3 pts",
-            f"{s_f1:.1f} vs {t_f1:.1f} ({s_f1 - t_f1:+.1f})")
+    q = load("qlora_eval.json")
+    if q:
+        h = q["headline"]
+        add("R5 / RQ2", f"LoRA student vs teacher ({q['student']}, {q['n_docs']} docs)", "within 3 pts",
+            f"Δ {h['vs_teacher']:+.1f} [{h['vs_teacher_ci'][0]:+.1f}, {h['vs_teacher_ci'][1]:+.1f}], "
+            + ("non-inferior" if h["within_delta_of_teacher"] else "not non-inferior"))
+        add("R5 / RQ2", "LoRA student vs its zero-shot base (qwen2.5:7b)", "report",
+            f"Δ {h['lora_gain_over_base']:+.1f} [{h['lora_gain_ci'][0]:+.1f}, {h['lora_gain_ci'][1]:+.1f}], "
+            f"p_holm = {h['lora_gain_p_holm']:.4f}")
     else:
-        add("R5 / RQ2", "LoRA F1 vs teacher", "within 3 pts", "PENDING: scripts/qlora_t4_serve.sh "
-                                                             "(D53) and the student's benchmark run")
+        add("R5 / RQ2", "LoRA F1 vs teacher", "within 3 pts", "PENDING: student benchmark run (D53), then "
+                                                             "python -m eval.qlora_eval")
     if expl and "faithfulness" in expl:
         for m, v in expl["faithfulness"].items():
             add("R6 / RQ4", f"Faithfulness ({m})" + (CLAUDE if expl.get("labels") == "claude" else ""), "≥ 0.95",

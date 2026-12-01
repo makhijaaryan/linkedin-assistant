@@ -302,11 +302,11 @@ def main():
                 for m in cfg["benchmark_models"] if m.get("proprietary"))
     local = {f"{m['provider']}__{m['model']}".replace("/", "__").replace(":", "-")
              for m in cfg["benchmark_models"] if cfg["providers"][m["provider"]]["private_ok"]}
-    # only the configured benchmark (+ CRF, + the QLoRA student): older partial runs (Groq, Gemini; D31) stay on disk
+    # only the configured benchmark (+ CRF): older partial runs (Groq, Gemini; D31; the MLX student, D53) stay on disk
     wanted = {f"{m['provider']}__{m['model']}".replace("/", "__").replace(":", "-") for m in cfg["benchmark_models"]}
     results = {}
     for d in sorted(p for p in EXTRACTIONS.iterdir() if p.is_dir() and not p.name.startswith("spo")):
-        if d.name == a.dry_run_gold or not (d.name in wanted or d.name == "crf" or "qlora" in d.name):
+        if d.name == a.dry_run_gold or not (d.name in wanted or d.name == "crf"):
             continue
         runs = [r for r in load_runs(d) if r]
         if not runs or not set(gold) & set.intersection(*(set(r) for r in runs)):
