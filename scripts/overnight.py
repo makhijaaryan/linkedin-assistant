@@ -137,7 +137,6 @@ def stage_local_rest():
 def stage_final():
     sh(PY, "-m", "eval.extraction_eval")
     sh(PY, "-m", "eval.report")
-    sh(PY, "report/build.py")
     finish("final")
 
 
