@@ -112,9 +112,9 @@ def graph_block() -> str:
 
 def qlora_block() -> str:
     ext = load("extraction_benchmark.json")
-    student = next((k for k in (ext or {}).get("results", {}) if k.startswith("mlx__")), None)
+    student = next((k for k in (ext or {}).get("results", {}) if k.startswith(("llamacpp__", "mlx__"))), None)
     if not student:
-        return pending("teacher labels → MLX LoRA training → the student's benchmark run (D34)")
+        return pending("the QLoRA student (scripts/qlora_t4_serve.sh, D53) and its benchmark run")
     r = ext["results"]
     line = lambda k: f"{k}: {100 * r[k]['micro_f1_mean_sd'][0]:.1f}" if k in r else f"{k}: n/a"
     return "Micro-F1 — " + "; ".join(line(k) for k in (student, "asu__gpt-oss-120b", "ollama__qwen2.5-7b", "crf")) + "."
